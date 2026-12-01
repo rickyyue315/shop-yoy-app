@@ -1338,8 +1338,11 @@
           <select id="skuBulkMonth"></select>
           <button id="btnSkuBulkApply" class="btn" type="button">套用</button>
           <a id="btnSkuClearAll">清除全部執整月份</a>
-          <label class="chk" id="skuUsePeriodsWrap" title="需先設定至少兩組期間組合">
-            <input type="checkbox" id="chkSkuUsePeriods"> 使用期間組合（第一組＝前、第二組＝後）
+          <label id="skuUsePeriodsWrap" title="「跟執整月份」＝逐店用第一次執整前 3 個月／後 3 個月">期間口徑
+            <select id="skuPeriodMode">
+              <option value="auto">跟執整月份（前 3／後 3 個月）</option>
+              <option value="period">自訂期間組合（固定月份）</option>
+            </select>
           </label>
         </div>
         <div class="sku-row">
@@ -2027,6 +2030,30 @@ function skuCalc(si, months, preOverride, postOverride) {
   return { pre: win(preMs), post: win(postMs), preMs, postMs, preAll, postAll };
 }
 
+/* 固定期間組合與各店執整月份是否對不上（例如 Sep2026 卻用 3–5月／7–9月） */
+function skuPeriodMismatch() {
+  if (!(state.skuUsePeriods && state.periodGroups.length >= 2)) return null;
+  const { groups } = prepareRows(['shop']);
+  const range = ms => ms.length ? `${+ms[0].slice(5, 7)}–${+ms[ms.length - 1].slice(5, 7)}月` : '';
+  let n = 0, ex = '', exAuto = '';
+  for (const g of groups.values()) {
+    const code = g.site ? g.site.code : g.code;
+    const months = parseAdjMonths(state.adjustMonths[code] || '');
+    if (!months.length) continue;
+    const y = months[0].slice(0, 4);
+    const fixed = state.periodGroups[0].months.map(mm => `${y}-${String(mm).padStart(2, '0')}`).sort();
+    const auto = [-3, -2, -1].map(d => addMonths(months[0], d)).sort();
+    if (fixed.join() !== auto.join()) {
+      n++;
+      if (!ex) {
+        ex = `${code} ${adjDisplay(months)}`;
+        exAuto = `${range(auto)} / ${range([1, 2, 3].map(d => addMonths(months[0], d)))}`;
+      }
+    }
+  }
+  return n ? { n, ex, exAuto } : null;
+}
+
 function renderSkuTable() {
   ensureSiteMonth();
   const { groups, siteCount } = prepareRows(['shop']);
@@ -2038,13 +2065,15 @@ function renderSkuTable() {
     const si = DS._codeIndex.get(code);
     const months = parseAdjMonths(state.adjustMonths[code] || '');
     const meta = state.skuMeta[code] || {};
-    let preOverride = null, postOverride = null;
+    let preOverride = null, postOverride = null, mis = false;
     if (useP && months.length) {
       const y = months[0].slice(0, 4);
       preOverride = pgPre.months.map(n => `${y}-${String(n).padStart(2, '0')}`);
       postOverride = pgPost.months.map(n => `${y}-${String(n).padStart(2, '0')}`);
+      const autoPre = [-3, -2, -1].map(d => addMonths(months[0], d));
+      mis = preOverride.slice().sort().join() !== autoPre.slice().sort().join();
     }
-    return { g, code, si, months, meta, calc: months.length ? skuCalc(si, months, preOverride, postOverride) : null };
+    return { g, code, si, months, meta, mis, calc: months.length ? skuCalc(si, months, preOverride, postOverride) : null };
   });
 
   const key = ['skuLabel', 'skuAdj', 'skuIdeal', 'skuPreSku', 'skuNowSku',
@@ -2113,7 +2142,7 @@ function renderSkuTable() {
     html += `<tr>
       <td class="sticky-col"><span class="scode">${esc(r.code)}</span></td>
       <td>${esc(r.g.site ? r.g.site.name : (r.g.name || ''))}</td>
-      <td class="num"><input class="sku-month" data-code="${esc(r.code)}" value="${esc(adjDisplay(r.months))}" placeholder="Jun2026"></td>
+      <td class="num"><input class="sku-month" data-code="${esc(r.code)}" value="${esc(adjDisplay(r.months))}" placeholder="Jun2026">${r.mis ? ' <span class="warnq" title="這間店的執整月份與固定期間組合不一致，數字不是用它的執整月份推算">⚠</span>' : ''}</td>
       <td class="num">${numInput(r, 'ideal')}</td>
       <td class="num">${numInput(r, 'pre')}</td>
       <td class="num">${numInput(r, 'now')}</td>
@@ -2707,16 +2736,22 @@ function render() {
     const canUseP = state.periodGroups.length >= 2;
     if (!canUseP && state.skuUsePeriods) state.skuUsePeriods = false;
     const useP = !!(state.skuUsePeriods && canUseP);
-    const chk = $('#chkSkuUsePeriods');
-    if (chk) {
-      chk.checked = useP;
-      chk.disabled = !canUseP;
-      $('#skuUsePeriodsWrap').title = canUseP ? '' : '需先設定至少兩組期間組合';
+    const modeSel = $('#skuPeriodMode');
+    if (modeSel) {
+      modeSel.value = useP ? 'period' : 'auto';
+      modeSel.disabled = !canUseP;
+      $('#skuUsePeriodsWrap').title = canUseP
+        ? '「跟執整月份」＝逐店用第一次執整前 3 個月／後 3 個月；「自訂期間組合」＝全體用固定月份，與執整月份無關'
+        : '需先設定至少兩組期間組合，才可使用「自訂期間組合」';
     }
     const exEl = $('#skuExcludeBrands');
     if (exEl) exEl.value = state.skuExcludeBrands;
     if (useP) {
-      note = `使用期間組合：前＝<b>${esc(periodName(state.periodGroups[0]))}</b>、後＝<b>${esc(periodName(state.periodGroups[1]))}</b>（以執整月份所屬年份套用）；期間內未有資料月份會自動剔除。KPI 卡仍按上方所選月份。`;
+      const mis = skuPeriodMismatch();
+      note = `固定期間組合：前＝<b>${esc(periodName(state.periodGroups[0]))}</b>、後＝<b>${esc(periodName(state.periodGroups[1]))}</b>（以執整月份所屬年份套用，<b>不會</b>跟每店執整月份加減）。`;
+      if (mis) {
+        note += ` <b>⚠ 有 ${mis.n} 間店的執整月份與固定期間不一致</b>（例如 ${esc(mis.ex)}：自動應為 ${esc(mis.exAuto)}）。要跟每店執整月份，請把「期間口徑」改回「跟執整月份」。`;
+      }
     } else if (!Object.keys(state.adjustMonths).length) {
       note = '在「執整月份」直接填 <b>Jun2026</b> 或 <b>Jun+Sep2026</b>，或用「📋 由 Excel 貼上」一次過貼入六欄。理想／執整前／現在 SKU 為手動輸入，會存在瀏覽器，換新銷售檔仍保留。';
     } else {
@@ -3367,8 +3402,8 @@ $('#tbody').addEventListener('change', e => {
     savePrefs(); render();
   }
 });
-$('#chkSkuUsePeriods').addEventListener('change', e => {
-  state.skuUsePeriods = e.target.checked;
+$('#skuPeriodMode').addEventListener('change', e => {
+  state.skuUsePeriods = e.target.value === 'period';
   savePrefs();
   render();
 });
