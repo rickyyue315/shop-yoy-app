@@ -1392,6 +1392,9 @@ const GROUP_LABEL_JS = {
 };
 
 let DS = null, TOKEN = null, TTL = 0;
+/* 月份常數要在 loadPrefs() 之前初始化（loadPrefs 會解析執整月份字串） */
+const MONTH_ABBR_JS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_IX_JS = Object.fromEntries(MONTH_ABBR_JS.map((n, i) => [n.toLowerCase(), i + 1]));
 
 const state = {
   year: null, months: new Set(), sites: new Set(), siteMode: 'multi',
@@ -1925,9 +1928,6 @@ function computeMatrix() {
 }
 
 /* ---- SKU 執整 ---- */
-const MONTH_ABBR_JS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const MONTH_IX_JS = Object.fromEntries(MONTH_ABBR_JS.map((n, i) => [n.toLowerCase(), i + 1]));
-
 /* 與後端 app.py 的 _parse_month_token 同一套規則 */
 function parseMonthToken(tok) {
   const s = String(tok || '').toLowerCase().replace(/[\/.]/g, '-').trim();
