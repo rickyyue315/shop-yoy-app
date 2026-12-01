@@ -394,3 +394,46 @@ def test_export_totals_match_report():
     # 匯出檔一定要包含本期合計淨銷售；用報表的合計值反查
     assert 350.0 in values
     assert 180.0 in values
+
+
+def _dim_ds():
+    rows = [
+        [0, 0, 10, 80.0, 32.0, 0],    # 2025-01 MCH1 A
+        [2, 0, 10, 100.0, 40.0, 0],   # 2026-01 MCH1 A
+        [0, 0, 10, 20.0, 8.0, 1],     # 2025-01 MCH1 B
+        [2, 0, 10, 100.0, 60.0, 1],   # 2026-01 MCH1 B
+    ]
+    return {
+        'kind': 'rich', 'months': MONTHS,
+        'years': {'2025': MONTHS[:2], '2026': MONTHS[2:]},
+        'sites': [dict(SITES[0])], 'rows': rows, 'latestMonth': '2026-02',
+        'rowCount': len(rows), 'siteCount': 1,
+        # 真實 parse_excel 只會回傳 values／pos（idx 唔會傳去前端），測試要一致
+        'dims': {'mch1': {'values': ['A', 'B'], 'pos': 5}},
+    }
+
+
+def test_dim_filter_applies_to_all_views():
+    ds = _dim_ds()
+    all_rep = A.compute_report(ds, opts())
+    assert A._agg_sort_value(all_rep['groups'][0], 'yoySales') == 1.0
+
+    rep = A.compute_report(ds, opts(dims={'mch1': ['A']}))
+    assert round(A._agg_sort_value(rep['groups'][0], 'yoySales'), 6) == 0.25
+    assert rep['totals']['cur'][1] == 100.0
+
+    only_b = A.compute_report(ds, opts(dims={'mch1': ['B']}))
+    assert round(A._agg_sort_value(only_b['groups'][0], 'yoySales'), 6) == 4.0
+
+    # 不存在的維度／值 → 不生效，避免整份資料變空
+    assert A._agg_sort_value(A.compute_report(ds, opts(dims={'nope': ['X']}))['groups'][0], 'yoySales') == 1.0
+
+
+def test_dim_filter_applies_to_sku_and_matrix():
+    ds = _dim_ds()
+    o = opts(adjustMonths={'HA01': '2026-02'}, dims={'mch1': ['A']}, sortKey='skuLabel', sortDir='asc')
+    r = A.compute_sku_report(ds, o)['rows'][0]
+    assert round(r['preTotal'], 6) == 0.25
+
+    mx = A.compute_matrix(ds, opts(months=['2026-01'], dims={'mch1': ['A']}, sortKey='total'))
+    assert mx['groups'][0]['aggCur'][1] == 100.0

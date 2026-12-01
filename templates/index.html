@@ -1202,7 +1202,7 @@
         <span id="siteSummary" class="muted"></span>
       </div>
       <details class="adv">
-        <summary>進階篩選（Regional／OM／店舖類別等）<span id="advBadge" class="adv-badge hidden"></span></summary>
+        <summary>進階篩選（Regional／OM／店舖類別／MCH1 等）<span id="advBadge" class="adv-badge hidden"></span></summary>
         <div class="adv-body">
           <div class="frow"><label>Regional</label><div id="chipsRegional" class="chips"></div>
             <span class="sep"></span><label>OM</label><div id="chipsOM" class="chips"></div></div>
@@ -1210,6 +1210,7 @@
             <span class="sep"></span><label>Class 2</label><div id="chipsClass2" class="chips"></div></div>
           <div class="frow"><label>Size</label><div id="chipsSize" class="chips"></div>
             <span class="sep"></span><label>Type</label><div id="chipsType" class="chips"></div></div>
+          <div id="dimFilterRows"></div>
           <div class="frow"><label>其他</label>
             <label class="chk"><input type="checkbox" id="chkFocus"> 只顯示「需特別關注」店舖</label>
             <label class="chk"><input type="checkbox" id="chkLeanSku"> 只顯示「精簡SKU店舖」</label>
@@ -1402,6 +1403,7 @@ const MONTH_IX_JS = Object.fromEntries(MONTH_ABBR_JS.map((n, i) => [n.toLowerCas
 const state = {
   year: null, months: new Set(), sites: new Set(), siteMode: 'multi',
   regional: new Set(), om: new Set(), class1: new Set(), class2: new Set(), size: new Set(), type: new Set(),
+  dimFilters: {},
   focusOnly: false, templateOnly: false, leanSkuOnly: false, hideEmpty: true,
   groupBys: ['shop'], view: 'agg', matrixMetric: 'salesYoy',
   periodGroups: [], editingPeriodId: null, adjustMonths: {}, skuMeta: {},
@@ -1660,7 +1662,7 @@ function prepareRows(groupBysOverride) {
 
 function compute(groupBysOverride) {
   const year = state.year, ly = year - 1;
-  const rows = DS.rows, months = DS.months;
+  const rows = filteredRows(), months = DS.months;
   const sel = state.months;
   const lysel = new Set([...sel].map(m => `${ly}-${m.slice(5)}`));
 
@@ -1731,7 +1733,7 @@ function computePeriods() {
   };
   for (const g of groups.values()) ensure(g);
 
-  for (const r of DS.rows) {
+  for (const r of filteredRows()) {
     const si = r[1];
     if (!pass[si]) continue;
     const m = DS.months[r[0]];
@@ -1855,7 +1857,7 @@ function computeMatrix() {
   for (const m of selMs) lyOf[`${ly}-${m.slice(5)}`] = m;
 
   const { pass, groups, groupsForRow, siteCount } = prepareRows();
-  const months = DS.months, rows = DS.rows;
+  const months = DS.months, rows = filteredRows();
 
   const ensureCells = g => {
     if (!g.cells) {
@@ -1967,14 +1969,16 @@ function adjDisplay(months) {
 }
 
 function ensureSiteMonth() {
-  if (DS._siteMonth) return;
+  const sig = rowFilterSig();
+  if (DS._siteMonth && DS._siteMonthSig === sig) return;
   const sm = Array.from({ length: DS.sites.length }, () => new Array(DS.months.length));
-  for (const r of DS.rows) {
+  for (const r of filteredRows()) {
     let a = sm[r[1]][r[0]];
     if (!a) a = sm[r[1]][r[0]] = [0, 0, 0];
     a[0] += r[2]; a[1] += r[3]; a[2] += r[4];
   }
   DS._siteMonth = sm;
+  DS._siteMonthSig = sig;
   DS._monthIndex = new Map(DS.months.map((m, i) => [m, i]));
   DS._codeIndex = new Map(DS.sites.map((s, i) => [s.code, i]));
 }
@@ -1984,11 +1988,15 @@ function skuMatrix() {
   const ex = String(state.skuExcludeBrands || '').split(/[,;、]+/)
     .map(s => s.trim().toLowerCase()).filter(Boolean);
   const dim = DS.dims && DS.dims.brand;
-  if (!ex.length || !dim) return DS._siteMonth;
-  const key = ex.join('|');
+  const fsig = rowFilterSig();
+  if (!ex.length || !dim) {
+    ensureSiteMonth();
+    return DS._siteMonth;
+  }
+  const key = ex.join('|') + '#' + fsig;
   if (DS._smFilter && DS._smFilter.key === key) return DS._smFilter.arr;
   const sm = Array.from({ length: DS.sites.length }, () => new Array(DS.months.length));
-  for (const r of DS.rows) {
+  for (const r of filteredRows()) {
     const bv = String(dim.values[r[dim.pos]] || '').toLowerCase();
     if (ex.some(e => bv.includes(e))) continue;
     let a = sm[r[1]][r[0]];
@@ -2944,6 +2952,43 @@ function buildMonthChips() {
   $('#monthChips').innerHTML = html;
 }
 
+/* ---- 分類維度篩選（MCH1／MCH2 等，檔案有嗰欄才有） ---- */
+function rowFilterSig() {
+  return Object.keys(state.dimFilters)
+    .filter(k => state.dimFilters[k] && state.dimFilters[k].size)
+    .sort().map(k => `${k}=${[...state.dimFilters[k]].sort().join('|')}`).join(';');
+}
+function filteredRows() {
+  const sig = rowFilterSig();
+  if (!sig) return DS.rows;
+  if (DS._fr && DS._fr.sig === sig) return DS._fr.rows;
+  const conds = Object.keys(state.dimFilters)
+    .filter(k => state.dimFilters[k] && state.dimFilters[k].size && DS.dims[k])
+    .map(k => {
+      const d = DS.dims[k];
+      const vmap = new Map((d.values || []).map((v, i) => [v, i]));
+      const idxs = new Set([...state.dimFilters[k]].map(v => vmap.get(v)).filter(i => i !== undefined));
+      return [d.pos, idxs];
+    }).filter(([, s]) => s.size);
+  const rows = conds.length ? DS.rows.filter(r => conds.every(([pos, s]) => s.has(r[pos]))) : DS.rows;
+  DS._fr = { sig, rows };
+  return rows;
+}
+function buildDimChips() {
+  const box = $('#dimFilterRows');
+  if (!box) return;
+  if (!DS || !DS.dims) { box.innerHTML = ''; return; }
+  const out = [];
+  for (const k of DIM_ORDER) {
+    const d = DS.dims[k];
+    if (!d || !d.values || !d.values.length) continue;
+    const set = state.dimFilters[k] || new Set();
+    out.push(`<div class="frow"><label>${esc(GROUP_LABEL_JS[k] || k)}</label>
+      <div class="chips">${d.values.map(v => `<button class="chip ${set.has(v) ? 'on' : ''}" data-dim="${esc(k)}" data-v="${esc(v)}">${esc(v)}</button>`).join('')}</div></div>`);
+  }
+  box.innerHTML = out.join('');
+}
+
 function buildAttrChips() {
   for (const k of ATTRS) {
     const vals = [...new Set(DS.sites.map(s => (s[k] || '').trim()).filter(Boolean))]
@@ -2957,6 +3002,7 @@ function buildAttrChips() {
 function updateAdvBadge() {
   let n = 0;
   for (const k of ATTRS) n += state[k].size;
+  for (const k of Object.keys(state.dimFilters || {})) n += state.dimFilters[k].size;
   if (state.focusOnly) n++;
   if (state.leanSkuOnly) n++;
   if (state.templateOnly) n++;
@@ -2998,6 +3044,7 @@ function initDashboard(ds, token) {
   }
   savePrefs();
   for (const k of ATTRS) state[k] = new Set();
+  state.dimFilters = {};
   state.focusOnly = false; state.templateOnly = false; state.leanSkuOnly = false; state.hideEmpty = true;
   state.groupBys = ['shop']; state.sortKey = 'curSales'; state.sortDir = 'desc';
   state.view = 'agg'; state.matrixMetric = 'salesYoy';
@@ -3045,6 +3092,7 @@ function initDashboard(ds, token) {
 
   buildMonthChips();
   buildAttrChips();
+  buildDimChips();
   updateAdvBadge();
   renderSites('');
   updateSiteBtn();
@@ -3153,6 +3201,8 @@ function collectOpts() {
     regional: [...state.regional], om: [...state.om], class1: [...state.class1],
     class2: [...state.class2], size: [...state.size], type: [...state.type],
     focusOnly: state.focusOnly, templateOnly: state.templateOnly, leanSkuOnly: state.leanSkuOnly,
+    dims: Object.fromEntries(Object.entries(state.dimFilters)
+      .filter(([, s]) => s && s.size).map(([k, s]) => [k, [...s]])),
     hideEmpty: state.hideEmpty,
     sortKey: state.sortKey, sortDir: state.sortDir,
     groupBys: [...state.groupBys], view: state.view, matrixMetric: state.matrixMetric,
@@ -3348,6 +3398,18 @@ $('#btnSitesClear').addEventListener('click', () => {
 });
 
 document.querySelector('.adv').addEventListener('click', e => {
+  const d = e.target.closest('button.chip[data-dim]');
+  if (d) {
+    const k = d.dataset.dim, v = d.dataset.v;
+    if (!state.dimFilters[k]) state.dimFilters[k] = new Set();
+    const s = state.dimFilters[k];
+    if (s.has(v)) s.delete(v); else s.add(v);
+    if (!s.size) delete state.dimFilters[k];
+    d.classList.toggle('on', s.has(v));
+    updateAdvBadge();
+    render();
+    return;
+  }
   const c = e.target.closest('button.chip[data-k]'); if (!c) return;
   const k = c.dataset.k, v = c.dataset.v;
   if (state[k].has(v)) state[k].delete(v); else state[k].add(v);
@@ -3361,6 +3423,7 @@ $('#chkTemplate').addEventListener('change', e => { state.templateOnly = e.targe
 $('#chkHideEmpty').addEventListener('change', e => { state.hideEmpty = e.target.checked; render(); });
 $('#btnAdvReset').addEventListener('click', () => {
   for (const k of ATTRS) state[k] = new Set();
+  state.dimFilters = {};
   state.focusOnly = false;
   state.leanSkuOnly = false;
   state.templateOnly = false;
@@ -3370,6 +3433,7 @@ $('#btnAdvReset').addEventListener('click', () => {
   $('#chkTemplate').checked = false;
   $('#chkHideEmpty').checked = true;
   buildAttrChips();
+  buildDimChips();
   updateAdvBadge();
   render();
 });

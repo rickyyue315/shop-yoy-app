@@ -591,6 +591,37 @@ def _resolve_levels(ds, opts):
     return levels or ['shop']
 
 
+def _dim_filter(ds, opts):
+    """依 opts['dims'] = {'mch1': ['SKIN CARE', …]} 建立 row 過濾器；冇選任何分類就回傳 None。
+
+    只認資料檔真正存在的維度（ds['dims']）；選了不存在的值會被忽略，避免整份資料變空。
+    """
+    sel = opts.get('dims') or {}
+    if not isinstance(sel, dict) or not sel:
+        return None
+    dims = ds.get('dims') or {}
+    conds = []
+    for k, vals in sel.items():
+        d = dims.get(k)
+        if not d or isinstance(vals, str):
+            continue
+        # ds['dims'] 對外只有 values／pos（idx 唔會傳去前端），所以用 values 次序對位
+        vmap = {v: i for i, v in enumerate(d.get('values') or [])}
+        chosen = {vmap[v] for v in vals if v in vmap}
+        if chosen:
+            conds.append((d['pos'], chosen))
+    if not conds:
+        return None
+
+    def keep(row):
+        for pos, chosen in conds:
+            if row[pos] not in chosen:
+                return False
+        return True
+
+    return keep
+
+
 def _prepare(ds, opts):
     """建立店舖篩選結果及分組容器。
 
@@ -809,9 +840,12 @@ def compute_report(ds, opts):
     site_mode = prep['site_mode']
 
     ystr, lystr = str(year), str(lyear)
+    dim_keep = _dim_filter(ds, opts)
     for row in ds['rows']:
         si = row[1]
         if si not in pass_set:
+            continue
+        if dim_keep and not dim_keep(row):
             continue
         m = months_list[row[0]]
         if m[:4] == ystr and m in months:
@@ -892,9 +926,12 @@ def compute_matrix(ds, opts):
             g['aggCur'] = [0.0, 0.0, 0.0]
             g['aggLy'] = [0.0, 0.0, 0.0]
 
+    dim_keep = _dim_filter(ds, opts)
     for row in ds['rows']:
         si = row[1]
         if si not in pass_set:
+            continue
+        if dim_keep and not dim_keep(row):
             continue
         m = months_list[row[0]]
         if m in months:
@@ -1077,9 +1114,12 @@ def compute_periods(ds, opts):
         ensure(g)
 
     ystr, lystr = str(year), str(year - 1)
+    dim_keep = _dim_filter(ds, opts)
     for row in ds['rows']:
         si = row[1]
         if si not in pass_set:
+            continue
+        if dim_keep and not dim_keep(row):
             continue
         m = months_list[row[0]]
         if m[:4] == ystr:
@@ -1305,9 +1345,12 @@ def compute_sku_report(ds, opts):
         return any(e in v for e in excl)
 
     sums = {}
+    dim_keep = _dim_filter(ds, opts)
     for row in ds['rows']:
         si = row[1]
         if si not in pass_set:
+            continue
+        if dim_keep and not dim_keep(row):
             continue
         m = months_list[row[0]]
         if m not in targets:
