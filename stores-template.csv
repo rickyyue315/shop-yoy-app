@@ -4,7 +4,6 @@ HA06,北角,HK,B,B2,M,Ivy,M,
 HA15,新中環,HK,A,A3,L,Ivy,T,
 HA19,康山,HK,C,C2,S,Queenie,L,需特別關注
 HA20,新香港仔,HK,C,C1,M,Queenie,L,
-HA21,柴灣新翠,HK,C,C1,S,Queenie,L,需特別關注
 HA30,禮頓中心,HK,B,B1,L,Ivy,T,
 HA32,皇室堡,HK,B,B2,L,Queenie,T,
 HA33,羅素街8號,HK,B,B2,S,Queenie,T,需特別關注
@@ -12,10 +11,11 @@ HA37,新信德 ,HK,C,C2,XS,Queenie,T,需特別關注
 HA39,金百利,HK,A,A3,M,Queenie,T,
 HA40,新山頂,HK,C,C1,S,Candy,T,
 HA42,啟超道,HK,A,A3,S,Queenie,T,
-HA43,德己立街2,HK,C,C1,M,Ivy,T,
 HA44,黃竹坑,HK,C,C2,M,Queenie,M,
 HA45,合和商場,HK,C,C1,L,Queenie,T,
 HA46,莊士敦道2,HK,B,B2,S,Queenie,M,
+HA47,柴灣新翠2,HK,C,C2,S,Queenie,L,需特別關注
+HA48,金鐘廊,HK,C,C1,M,Queenie,M,
 HB01,加連威,HK,B,B2,S,Ivy,T,
 HB10,彌敦88,HK,A,A2,L,Ivy,T,
 HB11,德福,HK,B,B2,M,Hippo,L,
@@ -57,6 +57,7 @@ HBA9,佐敦恒福,HK,C,C1,M,Ivy,T,
 HBB1,彌敦中心,HK,B,B1,M,Eva,T,
 HBB2,佐敦337 ,HK,C,C2,S,Violet,T,需特別關注
 HBB3,帝國中心2,HK,C,C2,M,Ivy,T,
+HBB4,金馬倫2,HK,B,B2,M,Candy,T,
 HC02,荃灣,HK,B,B2,M,Eva,L,
 HC05,上水,HK,B,B1,M,Candy,T,
 HC13,沙田中心,HK,C,C2,S,Queenie,M,需特別關注
