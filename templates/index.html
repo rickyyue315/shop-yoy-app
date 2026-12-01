@@ -874,9 +874,9 @@
   .view-note b { color: var(--ink); }
   .sku-tools {
     display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
     margin-bottom: 12px;
     padding: 10px 12px;
     background: #f8fafc;
@@ -885,13 +885,35 @@
     font-size: 12.5px;
     color: #475569;
   }
-  .sku-tools select, .sku-month {
+  .sku-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .sku-tools select, .sku-month, .sku-num, .sku-text {
     font-family: inherit;
     font-size: 12.5px;
     padding: 5px 8px;
     border: 1px solid var(--line);
     border-radius: 6px;
     background: #fff;
+    color: var(--ink);
+  }
+  .sku-month, .sku-num { width: 100%; min-width: 74px; text-align: right; }
+  .sku-month { min-width: 96px; text-align: center; }
+  .sku-num::placeholder { color: #cbd5e1; }
+  .sku-text { width: 130px; }
+  .sku-paste { display: flex; flex-direction: column; gap: 8px; }
+  .sku-paste textarea {
+    width: 100%;
+    min-height: 96px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12.5px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    resize: vertical;
     color: var(--ink);
   }
   .sku-tools .btn { padding: 5px 10px; font-size: 12px; }
@@ -1089,7 +1111,7 @@
       <ul class="tips">
         <li>上載後可按 Site、年份、月份，以及 Regional／OM／品牌等維度最多 3 層分組分析</li>
         <li>自動對照內置 stores-template 店舖主檔，計算淨銷售、銷量、GP$ 及毛利率同期 YoY</li>
-        <li>支援「累計」「按月矩陣」「自訂期間比較」「SKU 執整成效」多種檢視，一按即可匯出 Excel</li>
+        <li>支援「累計」「按月矩陣」「自訂期間比較」「SKU 執整追蹤表」多種檢視，一按即可匯出 Excel</li>
         <li>資料只存於伺服器記憶體、逾時自動刪除，亦可隨時按右上角「清除資料」</li>
       </ul>
     </div>
@@ -1124,7 +1146,7 @@
             <option value="agg">累計（合併月份）</option>
             <option value="matrix">按月矩陣</option>
             <option value="period">期間比較（自訂組合）</option>
-            <option value="sku">SKU 執整成效</option>
+            <option value="sku">SKU 執整追蹤表</option>
           </select>
           <select id="metricSel" class="hidden" title="矩陣顯示指標">
             <option value="all">全部指標（同步顯示）</option>
@@ -1311,14 +1333,27 @@
       </div>
       <div id="viewNote" class="view-note hidden"></div>
       <div id="skuTools" class="sku-tools hidden">
-        <label>套用執整月份至所有已選店舖</label>
-        <select id="skuBulkMonth"></select>
-        <button id="btnSkuBulkApply" class="btn" type="button">套用</button>
-        <a id="btnSkuClearAll">清除全部</a>
-        <label class="chk" id="skuUsePeriodsWrap" title="需先設定至少兩組期間組合">
-          <input type="checkbox" id="chkSkuUsePeriods"> 使用期間組合（第一組＝前、第二組＝後）
-        </label>
-        <span class="muted">選「— 清除 —」再按套用，可清除已選店舖的執整月份</span>
+        <div class="sku-row">
+          <label>套用執整月份至所有已選店舖</label>
+          <select id="skuBulkMonth"></select>
+          <button id="btnSkuBulkApply" class="btn" type="button">套用</button>
+          <a id="btnSkuClearAll">清除全部執整月份</a>
+          <label class="chk" id="skuUsePeriodsWrap" title="需先設定至少兩組期間組合">
+            <input type="checkbox" id="chkSkuUsePeriods"> 使用期間組合（第一組＝前、第二組＝後）
+          </label>
+        </div>
+        <div class="sku-row">
+          <button id="btnSkuPasteToggle" class="btn" type="button">📋 由 Excel 貼上</button>
+          <label>排除品牌 <input id="skuExcludeBrands" class="sku-text" type="text" placeholder="例如 Make up"></label>
+          <span class="muted">貼上欄序：Site、Shop Name、執整月份、理想SKU、執整前SKU、現在SKU</span>
+        </div>
+        <div id="skuPasteWrap" class="sku-paste hidden">
+          <textarea id="skuPasteBox" rows="6" placeholder="HA19&#9;康山&#9;Jun2026&#9;1969&#9;2830&#9;2418"></textarea>
+          <div class="sku-row">
+            <button id="btnSkuPasteApply" class="btn primary" type="button">貼上並套用</button>
+            <span id="skuPasteMsg" class="muted"></span>
+          </div>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
@@ -1363,7 +1398,8 @@ const state = {
   regional: new Set(), om: new Set(), class1: new Set(), class2: new Set(), size: new Set(), type: new Set(),
   focusOnly: false, templateOnly: false, leanSkuOnly: false, hideEmpty: true,
   groupBys: ['shop'], view: 'agg', matrixMetric: 'salesYoy',
-  periodGroups: [], editingPeriodId: null, adjustMonths: {}, skuUsePeriods: false,
+  periodGroups: [], editingPeriodId: null, adjustMonths: {}, skuMeta: {},
+  skuExcludeBrands: '', skuUsePeriods: false,
   sortKey: 'curSales', sortDir: 'desc'
 };
 
@@ -1386,9 +1422,23 @@ function loadPrefs() {
     if (p.adjustMonths && typeof p.adjustMonths === 'object') {
       state.adjustMonths = {};
       for (const [code, m] of Object.entries(p.adjustMonths)) {
-        if (/^\d{4}-(0[1-9]|1[0-2])$/.test(String(m))) state.adjustMonths[String(code)] = String(m);
+        const ms = parseAdjMonths(m);
+        if (ms.length) state.adjustMonths[String(code)] = ms.join(',');
       }
     }
+    if (p.skuMeta && typeof p.skuMeta === 'object') {
+      state.skuMeta = {};
+      for (const [code, d] of Object.entries(p.skuMeta)) {
+        if (!d || typeof d !== 'object') continue;
+        const item = {};
+        for (const k of ['ideal', 'pre', 'now']) {
+          const v = d[k];
+          item[k] = (v === null || v === '' || v === undefined || !isFinite(Number(v))) ? null : Number(v);
+        }
+        state.skuMeta[String(code)] = item;
+      }
+    }
+    if (typeof p.skuExcludeBrands === 'string') state.skuExcludeBrands = p.skuExcludeBrands;
     state.skuUsePeriods = !!p.skuUsePeriods;
   } catch (e) { /* localStorage 不可用時忽略 */ }
 }
@@ -1397,6 +1447,8 @@ function savePrefs() {
     localStorage.setItem('shopYoyPrefs', JSON.stringify({
       periodGroups: state.periodGroups,
       adjustMonths: state.adjustMonths,
+      skuMeta: state.skuMeta,
+      skuExcludeBrands: state.skuExcludeBrands,
       skuUsePeriods: state.skuUsePeriods
     }));
   } catch (e) { /* 忽略 */ }
@@ -1416,6 +1468,12 @@ function yoyHTML(cur, ly, title) {
   const v = yoyVal(cur, ly);
   const t = title ? ` title="${esc(title)}"` : '';
   if (v === null) return `<td class="num dim"${t}>—</td>`;
+  const cls = v > 0.0005 ? 'pos' : (v < -0.0005 ? 'neg' : '');
+  return `<td class="num ${cls}"${t}>${v > 0 ? '+' : ''}${(v * 100).toFixed(1)}%</td>`;
+}
+function yoyCellHTML(v, title) {
+  const t = title ? ` title="${esc(title)}"` : '';
+  if (!isNum(v)) return `<td class="num dim"${t}>—</td>`;
   const cls = v > 0.0005 ? 'pos' : (v < -0.0005 ? 'neg' : '');
   return `<td class="num ${cls}"${t}>${v > 0 ? '+' : ''}${(v * 100).toFixed(1)}%</td>`;
 }
@@ -1867,6 +1925,44 @@ function computeMatrix() {
 }
 
 /* ---- SKU 執整 ---- */
+const MONTH_ABBR_JS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_IX_JS = Object.fromEntries(MONTH_ABBR_JS.map((n, i) => [n.toLowerCase(), i + 1]));
+
+/* 與後端 app.py 的 _parse_month_token 同一套規則 */
+function parseMonthToken(tok) {
+  const s = String(tok || '').toLowerCase().replace(/[\/.]/g, '-').trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})$/);
+  if (m) { const n = +m[2]; return (n >= 1 && n <= 12) ? `${m[1]}-${String(n).padStart(2, '0')}` : ''; }
+  m = s.match(/^([a-z]{3})[a-z]*[\s-]*(\d{4})$/);
+  if (m && MONTH_IX_JS[m[1]]) return `${m[2]}-${String(MONTH_IX_JS[m[1]]).padStart(2, '0')}`;
+  m = s.match(/^(\d{4})[\s-]*([a-z]{3})[a-z]*$/);
+  if (m && MONTH_IX_JS[m[2]]) return `${m[1]}-${String(MONTH_IX_JS[m[2]]).padStart(2, '0')}`;
+  return '';
+}
+
+/* '2026-06'、'2026-06,2026-09'、'Jun+Sep2026' 都接受 → ['2026-06','2026-09'] */
+function parseAdjMonths(v) {
+  const toks = Array.isArray(v) ? v : String(v || '').split(/[,;+、\/\s]+/);
+  let year = '';
+  for (const t of toks) { const m = String(t).match(/(\d{4})/); if (m) { year = m[1]; break; } }
+  const out = [];
+  for (const raw of toks) {
+    const t = String(raw || '').trim();
+    if (!t) continue;
+    const m = parseMonthToken(t) || (year ? parseMonthToken(t + year) : '');
+    if (m && !out.includes(m)) out.push(m);
+  }
+  return out.sort();
+}
+
+function adjDisplay(months) {
+  if (!months.length) return '';
+  if (new Set(months.map(m => m.slice(0, 4))).size === 1) {
+    return months.map(m => MONTH_ABBR_JS[+m.slice(5, 7) - 1]).join('+') + months[0].slice(0, 4);
+  }
+  return months.map(m => MONTH_ABBR_JS[+m.slice(5, 7) - 1] + m.slice(0, 4)).join('+');
+}
+
 function ensureSiteMonth() {
   if (DS._siteMonth) return;
   const sm = Array.from({ length: DS.sites.length }, () => new Array(DS.months.length));
@@ -1880,46 +1976,55 @@ function ensureSiteMonth() {
   DS._codeIndex = new Map(DS.sites.map((s, i) => [s.code, i]));
 }
 
-function skuCalc(si, adj, preOverride, postOverride) {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(adj || '')) || si == null) return null;
+/* 按「排除品牌」重建每店每月合計；冇排除品牌就沿用 DS._siteMonth。 */
+function skuMatrix() {
+  const ex = String(state.skuExcludeBrands || '').split(/[,;、]+/)
+    .map(s => s.trim().toLowerCase()).filter(Boolean);
+  const dim = DS.dims && DS.dims.brand;
+  if (!ex.length || !dim) return DS._siteMonth;
+  const key = ex.join('|');
+  if (DS._smFilter && DS._smFilter.key === key) return DS._smFilter.arr;
+  const sm = Array.from({ length: DS.sites.length }, () => new Array(DS.months.length));
+  for (const r of DS.rows) {
+    const bv = String(dim.values[r[dim.pos]] || '').toLowerCase();
+    if (ex.some(e => bv.includes(e))) continue;
+    let a = sm[r[1]][r[0]];
+    if (!a) a = sm[r[1]][r[0]] = [0, 0, 0];
+    a[0] += r[2]; a[1] += r[3]; a[2] += r[4];
+  }
+  DS._smFilter = { key, arr: sm };
+  return sm;
+}
+
+function skuCalc(si, months, preOverride, postOverride) {
+  if (!months.length || si == null) return null;
   ensureSiteMonth();
-  const preAll = (preOverride && preOverride.length) ? preOverride : [-3, -2, -1].map(d => addMonths(adj, d));
-  const postAll = (postOverride && postOverride.length) ? postOverride : [1, 2, 3].map(d => addMonths(adj, d));
+  const first = months[0];
+  const preAll = (preOverride && preOverride.length) ? preOverride : [-3, -2, -1].map(d => addMonths(first, d));
+  const postAll = (postOverride && postOverride.length) ? postOverride : [1, 2, 3].map(d => addMonths(first, d));
   // 只計「本期有資料 + 去年同期有得比」的月份，避免缺月份拉低／拉高 YoY。
   const preMs = preAll.filter(isComparableMonth);
   const postMs = postAll.filter(isComparableMonth);
+  const sm = skuMatrix();
 
-  const sum = ms => {
+  const win = ms => {
     const cur = [0, 0, 0], ly = [0, 0, 0];
+    const yoys = [];
     for (const m of ms) {
       const mi = DS._monthIndex.get(m);
-      if (mi != null) {
-        const a = DS._siteMonth[si][mi];
-        if (a) { cur[0] += a[0]; cur[1] += a[1]; cur[2] += a[2]; }
-      }
-      const lm = addMonths(m, -12);
-      const li = DS._monthIndex.get(lm);
-      if (li != null) {
-        const a = DS._siteMonth[si][li];
-        if (a) { ly[0] += a[0]; ly[1] += a[1]; ly[2] += a[2]; }
-      }
+      const li = DS._monthIndex.get(addMonths(m, -12));
+      const c = mi != null ? sm[si][mi] : null;
+      const l = li != null ? sm[si][li] : null;
+      if (c) { cur[0] += c[0]; cur[1] += c[1]; cur[2] += c[2]; }
+      if (l) { ly[0] += l[0]; ly[1] += l[1]; ly[2] += l[2]; }
+      if (l && l[1] > 0) yoys.push(((c ? c[1] : 0) - l[1]) / l[1]);
     }
-    return { cur, ly };
+    const total = ly[1] > 0 ? (cur[1] - ly[1]) / ly[1] : null;
+    const avg = yoys.length ? yoys.reduce((a, b) => a + b, 0) / yoys.length : null;
+    return { cur, ly, total, avg };
   };
 
-  const pre = sum(preMs), post = sum(postMs);
-  let skuCount = null, skuMonth = '';
-  const arr = (DS.skuCounts || {})[DS.sites[si].code];
-  if (arr) {
-    const tryMonths = [addMonths(adj, -1), ...preMs.slice().reverse()];
-    for (const m of tryMonths) {
-      const mi = DS._monthIndex.get(m);
-      if (mi != null && arr[mi] != null) {
-        skuCount = arr[mi]; skuMonth = m; break;
-      }
-    }
-  }
-  return { pre, post, preMs, postMs, preAll, postAll, skuCount, skuMonth };
+  return { pre: win(preMs), post: win(postMs), preMs, postMs, preAll, postAll };
 }
 
 function renderSkuTable() {
@@ -1931,31 +2036,38 @@ function renderSkuTable() {
   const rows = [...groups.values()].map(g => {
     const code = g.site ? g.site.code : g.code;
     const si = DS._codeIndex.get(code);
-    const adj = state.adjustMonths[code] || '';
+    const months = parseAdjMonths(state.adjustMonths[code] || '');
+    const meta = state.skuMeta[code] || {};
     let preOverride = null, postOverride = null;
-    if (useP && adj) {
-      const y = adj.slice(0, 4);
+    if (useP && months.length) {
+      const y = months[0].slice(0, 4);
       preOverride = pgPre.months.map(n => `${y}-${String(n).padStart(2, '0')}`);
       postOverride = pgPost.months.map(n => `${y}-${String(n).padStart(2, '0')}`);
     }
-    return { g, code, si, adj, calc: adj ? skuCalc(si, adj, preOverride, postOverride) : null };
+    return { g, code, si, months, meta, calc: months.length ? skuCalc(si, months, preOverride, postOverride) : null };
   });
 
-  const key = ['skuLabel', 'skuAdj', 'skuPre', 'skuPost'].includes(state.sortKey)
+  const key = ['skuLabel', 'skuAdj', 'skuIdeal', 'skuPreSku', 'skuNowSku',
+    'skuPreAvg', 'skuPreTotal', 'skuPostAvg', 'skuPostTotal'].includes(state.sortKey)
     ? state.sortKey : 'skuLabel';
   const dir = state.sortDir === 'asc' ? 1 : -1;
   const valOf = r => {
-    if (key === 'skuAdj') return r.adj || null;
-    if (key === 'skuPre') return r.calc ? yoyVal(r.calc.pre.cur[1], r.calc.pre.ly[1]) : null;
-    if (key === 'skuPost') return r.calc ? yoyVal(r.calc.post.cur[1], r.calc.post.ly[1]) : null;
+    if (key === 'skuAdj') return r.months[0] || null;
+    if (key === 'skuIdeal') return r.meta.ideal;
+    if (key === 'skuPreSku') return r.meta.pre;
+    if (key === 'skuNowSku') return r.meta.now;
+    if (key === 'skuPreAvg') return r.calc ? r.calc.pre.avg : null;
+    if (key === 'skuPreTotal') return r.calc ? r.calc.pre.total : null;
+    if (key === 'skuPostAvg') return r.calc ? r.calc.post.avg : null;
+    if (key === 'skuPostTotal') return r.calc ? r.calc.post.total : null;
     return null;
   };
   if (key === 'skuLabel') {
     rows.sort((a, b) => dir * a.g.label.localeCompare(b.g.label, 'zh-Hant'));
   } else if (key === 'skuAdj') {
-    const filled = rows.filter(r => r.adj);
-    const empty = rows.filter(r => !r.adj);
-    filled.sort((a, b) => dir * a.adj.localeCompare(b.adj));
+    const filled = rows.filter(r => r.months.length);
+    const empty = rows.filter(r => !r.months.length);
+    filled.sort((a, b) => dir * a.months[0].localeCompare(b.months[0]));
     rows.splice(0, rows.length, ...filled, ...empty);
   } else {
     rows.sort((a, b) => {
@@ -1968,32 +2080,47 @@ function renderSkuTable() {
     });
   }
 
-  const preHead = useP ? `執整前（${esc(periodName(pgPre))}）合計YOY%` : '執整前合計YOY%';
-  const postHead = useP ? `執整後（${esc(periodName(pgPost))}）合計YOY%` : '執整後合計YOY%';
+  const preHead = useP ? `執整前（${esc(periodName(pgPre))}）` : '執整前三個月';
+  const postHead = useP ? `執整後（${esc(periodName(pgPost))}）` : '執整後三個月';
   $('#thead').innerHTML = `<tr>
     <th class="sticky-col sortable" data-sort="skuLabel">Site${ind('skuLabel')}</th>
-    <th class="num sortable" data-sort="skuAdj">執整月份${ind('skuAdj')}</th>
-    <th class="num sortable" data-sort="skuPre" title="預設執整月份前 3 個月；只計有資料月份">${preHead}${ind('skuPre')}</th>
-    <th class="num sortable" data-sort="skuPost" title="預設執整月份後 3 個月；只計有資料月份">${postHead}${ind('skuPost')}</th>
+    <th class="sortable" data-sort="skuLabel">Shop Name</th>
+    <th class="num sortable" data-sort="skuAdj" title="可填 2026-06，或 Jun+Sep2026">執整月份${ind('skuAdj')}</th>
+    <th class="num sortable" data-sort="skuIdeal" title="手動輸入；圖表口徑為陳列面積 × 2.2">理想SKU數量 (x2.2)${ind('skuIdeal')}</th>
+    <th class="num sortable" data-sort="skuPreSku" title="執整前的店舖 SKU 數（手動輸入）">執整前SKU${ind('skuPreSku')}</th>
+    <th class="num sortable" data-sort="skuNowSku" title="最新月份的店舖 SKU 數（手動輸入）">現在SKU${ind('skuNowSku')}</th>
+    <th class="num sortable" data-sort="skuPreAvg" title="逐月 YoY% 的平均；缺去年同期資料的月份剔除">${preHead}平均YOY%${ind('skuPreAvg')}</th>
+    <th class="num sortable" data-sort="skuPreTotal" title="期間合計 ÷ 去年同期合計 − 1">${preHead}合計YOY%${ind('skuPreTotal')}</th>
+    <th class="num sortable" data-sort="skuPostAvg" title="由第一次執整之後起算；逐月 YoY% 平均">${postHead}平均YOY%${ind('skuPostAvg')}</th>
+    <th class="num sortable" data-sort="skuPostTotal" title="由第一次執整之後起算；期間合計 YoY">${postHead}合計YOY%${ind('skuPostTotal')}</th>
   </tr>`;
 
   if (!rows.length) {
-    $('#tbody').innerHTML = '<tr><td class="empty" colspan="4">沒有符合條件的店舖</td></tr>';
+    $('#tbody').innerHTML = '<tr><td class="empty" colspan="10">沒有符合條件的店舖</td></tr>';
     return { count: 0, siteCount };
   }
+
+  const numInput = (r, field) => {
+    const v = r.meta[field];
+    return `<input class="sku-num" data-code="${esc(r.code)}" data-field="${field}" inputmode="numeric" value="${isNum(v) ? v : ''}" placeholder="—">`;
+  };
 
   let html = '';
   for (const r of rows) {
     const c = r.calc;
     const preTitle = c ? periodUsedTitle(c.preMs, c.preAll) : '';
     const postTitle = c ? periodUsedTitle(c.postMs, c.postAll) : '';
-    const opts = ['<option value="">— 未設定 —</option>']
-      .concat(DS.months.map(m => `<option value="${m}"${m === r.adj ? ' selected' : ''}>${m}</option>`))
-      .join('');
-    html += `<tr>${leadCellHTML(r.g)}
-      <td class="num"><select class="sku-month" data-code="${esc(r.code)}">${opts}</select></td>
-      ${c ? yoyHTML(c.pre.cur[1], c.pre.ly[1], preTitle) : '<td class="num dim">—</td>'}
-      ${c ? yoyHTML(c.post.cur[1], c.post.ly[1], postTitle) : '<td class="num dim">—</td>'}
+    html += `<tr>
+      <td class="sticky-col"><span class="scode">${esc(r.code)}</span></td>
+      <td>${esc(r.g.site ? r.g.site.name : (r.g.name || ''))}</td>
+      <td class="num"><input class="sku-month" data-code="${esc(r.code)}" value="${esc(adjDisplay(r.months))}" placeholder="Jun2026"></td>
+      <td class="num">${numInput(r, 'ideal')}</td>
+      <td class="num">${numInput(r, 'pre')}</td>
+      <td class="num">${numInput(r, 'now')}</td>
+      ${c ? yoyCellHTML(c.pre.avg, preTitle) : '<td class="num dim">—</td>'}
+      ${c ? yoyCellHTML(c.pre.total, preTitle) : '<td class="num dim">—</td>'}
+      ${c ? yoyCellHTML(c.post.avg, postTitle) : '<td class="num dim">—</td>'}
+      ${c ? yoyCellHTML(c.post.total, postTitle) : '<td class="num dim">—</td>'}
     </tr>`;
   }
   $('#tbody').innerHTML = html;
@@ -2552,7 +2679,7 @@ function render() {
       ? `期間組合：${names.join(' vs ')}（每組獨立合計 YoY；KPI 卡為第一組）`
       : '期間組合：（未設定）';
   } else if (isSku) {
-    $('#periodLabel').textContent = 'SKU 執整成效';
+    $('#periodLabel').textContent = 'SKU 執整追蹤表';
   } else {
     $('#periodLabel').textContent = n
       ? `比較期間：${monthsLabel(sel, state.year)}（共 ${n} 個月）  vs  ${monthsLabel(sel.map(m => `${state.year - 1}-${m.slice(5)}`), state.year - 1)}`
@@ -2586,12 +2713,14 @@ function render() {
       chk.disabled = !canUseP;
       $('#skuUsePeriodsWrap').title = canUseP ? '' : '需先設定至少兩組期間組合';
     }
+    const exEl = $('#skuExcludeBrands');
+    if (exEl) exEl.value = state.skuExcludeBrands;
     if (useP) {
-      note = `使用期間組合：前＝<b>${esc(periodName(state.periodGroups[0]))}</b>、後＝<b>${esc(periodName(state.periodGroups[1]))}</b>（以執整月份所屬年份套用）；期間內未有資料月份會自動剔除（分子分母同時剔除）。KPI 卡仍按上方所選月份。`;
+      note = `使用期間組合：前＝<b>${esc(periodName(state.periodGroups[0]))}</b>、後＝<b>${esc(periodName(state.periodGroups[1]))}</b>（以執整月份所屬年份套用）；期間內未有資料月份會自動剔除。KPI 卡仍按上方所選月份。`;
     } else if (!Object.keys(state.adjustMonths).length) {
-      note = '請在每行選擇執整月份，或使用上方批量套用。KPI 卡仍按上方所選月份。';
+      note = '在「執整月份」直接填 <b>Jun2026</b> 或 <b>Jun+Sep2026</b>，或用「📋 由 Excel 貼上」一次過貼入六欄。理想／執整前／現在 SKU 為手動輸入，會存在瀏覽器，換新銷售檔仍保留。';
     } else {
-      note = '執整前 = 執整月份前 3 個月、執整後 = 之後 3 個月（均不含執整月份）；<b>YoY = 期間內有資料月份合計 ÷ 去年同期同月合計 − 1</b>。未有資料月份會自動剔除（分子分母同時剔除）；將滑鼠移到 YoY 儲存格可看實際使用月份。KPI 卡仍按上方所選月份。';
+      note = '執整前＝第一次執整前 3 個月、執整後＝第一次執整後 3 個月（均不含執整月份）。<b>平均</b>＝逐月 YoY% 的簡單平均；<b>合計</b>＝期間合計 ÷ 去年同期合計 − 1。未有資料月份會自動剔除，滑鼠移到數值可看實際使用月份。KPI 卡仍按上方所選月份。';
     }
   }
   const noteEl = $('#viewNote');
@@ -2605,7 +2734,7 @@ function render() {
     renderPeriodTable(pr);
   } else if (isSku) {
     skuInfo = renderSkuTable();
-    $('#tableMeta').textContent = `· ${skuInfo.count} 間店舖 · 按每行執整月份`;
+    $('#tableMeta').textContent = `· ${skuInfo.count} 間店舖 · 執整月份／SKU 數可逐格改或整批貼上`;
   } else if (state.view === 'matrix') {
     $('#tableMeta').textContent = `· 按月矩陣 · 分組：${levelsLabel()} · ${mx.list.length} 行 · 共 ${mx.siteCount} 間店舖`;
     renderMatrix(mx);
@@ -2821,8 +2950,16 @@ function initDashboard(ds, token) {
   // 清走舊資料檔先有、但今次檔案冇嘅執整月份／店舖代碼
   const monthSet = new Set(ds.months);
   const codeSet = new Set(ds.sites.map(s => s.code));
-  for (const [code, m] of Object.entries(state.adjustMonths)) {
-    if (!monthSet.has(m) || !codeSet.has(code)) delete state.adjustMonths[code];
+  for (const [code, v] of Object.entries(state.adjustMonths)) {
+    const ms = parseAdjMonths(v);
+    const keep = ms.length && ms.every(m => monthSet.has(m)) && codeSet.has(code);
+    if (keep) state.adjustMonths[code] = ms.join(',');
+    else delete state.adjustMonths[code];
+  }
+  // 未設定過排除品牌時，若資料檔有「Make up」類品牌就自動帶入
+  if (!state.skuExcludeBrands && ds.dims && ds.dims.brand) {
+    const hit = (ds.dims.brand.values || []).find(v => /make\s*up|makeup/i.test(v));
+    if (hit) state.skuExcludeBrands = hit;
   }
   savePrefs();
   for (const k of ATTRS) state[k] = new Set();
@@ -2986,6 +3123,8 @@ function collectOpts() {
     groupBys: [...state.groupBys], view: state.view, matrixMetric: state.matrixMetric,
     periodGroups: state.periodGroups.map(g => ({ name: periodName(g), months: [...g.months] })),
     adjustMonths: { ...state.adjustMonths },
+    skuMeta: { ...state.skuMeta },
+    excludeBrands: String(state.skuExcludeBrands || '').split(/[,;、]+/).map(s => s.trim()).filter(Boolean),
     skuUsePeriods: !!state.skuUsePeriods
   };
 }
@@ -3209,12 +3348,24 @@ $('#thead').addEventListener('click', e => {
 });
 
 $('#tbody').addEventListener('change', e => {
-  const sel = e.target.closest('select.sku-month'); if (!sel) return;
-  const code = sel.dataset.code;
-  if (sel.value) state.adjustMonths[code] = sel.value;
-  else delete state.adjustMonths[code];
-  savePrefs();
-  render();
+  const t = e.target;
+  const code = t && t.dataset ? t.dataset.code : null;
+  if (!code) return;
+  if (t.classList.contains('sku-month')) {
+    const ms = parseAdjMonths(t.value);
+    if (ms.length) state.adjustMonths[code] = ms.join(',');
+    else delete state.adjustMonths[code];
+    savePrefs(); render();
+  } else if (t.classList.contains('sku-num')) {
+    const field = t.dataset.field;
+    const raw = String(t.value).replace(/,/g, '').trim();
+    const meta = { ...(state.skuMeta[code] || {}) };
+    if (raw === '' || !isFinite(Number(raw))) delete meta[field];
+    else meta[field] = Number(raw);
+    if (Object.keys(meta).length) state.skuMeta[code] = meta;
+    else delete state.skuMeta[code];
+    savePrefs(); render();
+  }
 });
 $('#chkSkuUsePeriods').addEventListener('change', e => {
   state.skuUsePeriods = e.target.checked;
@@ -3236,6 +3387,55 @@ $('#btnSkuBulkApply').addEventListener('click', () => {
 $('#btnSkuClearAll').addEventListener('click', () => {
   if (!confirm('清除所有店舖的執整月份？')) return;
   state.adjustMonths = {};
+  savePrefs();
+  render();
+});
+
+/* 由 Excel 直接貼上：Site / Shop Name / 執整月份 / 理想SKU / 執整前SKU / 現在SKU */
+function applySkuPaste(text) {
+  let ok = 0, skip = 0, bad = 0;
+  ensureSiteMonth();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const cells = (line.includes('\t') ? line.split('\t') : line.split(/,|\s{2,}/))
+      .map(s => s.trim());
+    if (!cells.length || !cells[0]) continue;
+    if (/^site$/i.test(cells[0])) continue;                 // 表頭
+    const code = (cells[0].match(/^[A-Za-z]{2}\d{2,4}/) || [cells[0]])[0];
+    if (!DS._codeIndex.has(code)) { skip++; continue; }
+    let rest = cells.slice(1);
+    if (rest.length && !parseMonthToken(rest[0])) rest = rest.slice(1);  // 跳過店名
+    const ms = parseAdjMonths(rest[0] || '');
+    if (!ms.length) { bad++; continue; }
+    state.adjustMonths[code] = ms.join(',');
+    const nums = rest.slice(1, 4);
+    const meta = { ...(state.skuMeta[code] || {}) };
+    ['ideal', 'pre', 'now'].forEach((k, i) => {
+      const raw = nums[i] === undefined ? '' : String(nums[i]).replace(/,/g, '').trim();
+      if (raw === '' || !isFinite(Number(raw))) delete meta[k];
+      else meta[k] = Number(raw);
+    });
+    if (Object.keys(meta).length) state.skuMeta[code] = meta;
+    else delete state.skuMeta[code];
+    ok++;
+  }
+  savePrefs();
+  render();
+  return { ok, skip, bad };
+}
+
+$('#btnSkuPasteToggle').addEventListener('click', () => {
+  $('#skuPasteWrap').classList.toggle('hidden');
+});
+$('#btnSkuPasteApply').addEventListener('click', () => {
+  const r = applySkuPaste($('#skuPasteBox').value);
+  $('#skuPasteMsg').textContent = `已套用 ${r.ok} 行`
+    + (r.skip ? `；${r.skip} 行 Site 不在資料內` : '')
+    + (r.bad ? `；${r.bad} 行讀不到執整月份` : '');
+});
+$('#skuExcludeBrands').addEventListener('change', e => {
+  state.skuExcludeBrands = e.target.value.trim();
+  DS._smFilter = null;
   savePrefs();
   render();
 });

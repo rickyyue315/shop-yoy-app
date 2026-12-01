@@ -202,26 +202,104 @@ def test_period_export_row_order_matches_screen():
 
 def test_sku_adjust_report_and_export():
     ds = make_ds()
-    o = opts(adjustMonths={'HA01': '2026-02'}, sortKey='skuLabel', sortDir='asc')
+    meta = {'HA01': {'ideal': 22, 'pre': 10, 'now': 9}}
+    o = opts(adjustMonths={'HA01': '2026-02'}, skuMeta=meta, sortKey='skuLabel', sortDir='asc')
     sk = A.compute_sku_report(ds, o)
 
     assert sk['hasSku'] is True
     by = {r['code']: r for r in sk['rows']}
-    assert by['HA01']['adjustMonth'] == '2026-02'
-    assert by['HA01']['skuCount'] == 7
-    assert by['HA01']['skuMonth'] == '2026-01'
-    assert round(by['HA01']['preYoy'], 6) == 0.25
-    assert by['HA01']['postYoy'] is None
+    assert by['HA01']['adjustMonth'] == 'Feb2026'
+    assert by['HA01']['idealSku'] == 22
+    assert by['HA01']['preSku'] == 10
+    assert by['HA01']['nowSku'] == 9
+    assert round(by['HA01']['preAvg'], 6) == 0.25
+    assert round(by['HA01']['preTotal'], 6) == 0.25
+    assert by['HA01']['postAvg'] is None
+    assert by['HA01']['postTotal'] is None
     assert [r['code'] for r in sk['rows']] == ['HA01', 'HA02', 'HA03', 'HA04']
 
     bio = A.build_sku_workbook(ds, o, sk)
     ws = load_workbook(io.BytesIO(bio.getvalue())).active
-    headers = [c.value for c in ws[8]]
-    first = [c.value for c in ws[9]]
+    assert ws['A1'].value == '（全部 SKU）'
+    headers = [c.value for c in ws[2]]
+    first = [c.value for c in ws[3]]
+    assert headers[:6] == ['Site', 'Shop Name', '執整月份',
+                           '理想SKU數量 (x2.2)', '執整前SKU', '現在SKU']
+    assert '執整前三個月平均YOY%' in headers
+    assert '執整後三個月合計YOY%' in headers
     assert first[headers.index('Site')] == 'HA01'
-    assert first[headers.index('執整月份')] == '2026-02'
-    assert '執整前SKU' not in headers
-    assert round(first[headers.index('執整前合計YOY%')], 6) == 0.25
+    assert first[headers.index('Shop Name')] == 'A 店'
+    assert first[headers.index('執整月份')] == 'Feb2026'
+    assert first[headers.index('理想SKU數量 (x2.2)')] == 22
+    assert first[headers.index('執整前SKU')] == 10
+    assert round(first[headers.index('執整前三個月合計YOY%')], 6) == 0.25
+
+
+def test_adjust_month_parsing():
+    assert A._adjust_month_list('2026-06') == ['2026-06']
+    assert A._adjust_month_list('Jun+Sep2026') == ['2026-06', '2026-09']
+    assert A._adjust_month_list('Sep2026+Jun2026') == ['2026-06', '2026-09']
+    assert A._adjust_month_list('2026-06,2026-09') == ['2026-06', '2026-09']
+    assert A._adjust_month_list(['Jun 2026', '2026-09']) == ['2026-06', '2026-09']
+    assert A._adjust_month_list('') == []
+    assert A._adj_label(['2026-06', '2026-09']) == 'Jun+Sep2026'
+
+
+def test_sku_multi_month_uses_first_adjust_month():
+    months = ['2025-03', '2025-04', '2025-05', '2025-07', '2025-08', '2025-09',
+              '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09']
+    sales = {
+        '2025-03': 100, '2025-04': 200, '2025-05': 100,
+        '2025-07': 100, '2025-08': 100, '2025-09': 100,
+        '2026-03': 100, '2026-04': 150, '2026-05': 200, '2026-06': 999,
+        '2026-07': 120, '2026-08': 120, '2026-09': 120,
+    }
+    rows = [[months.index(m), 0, 10, float(v), float(v) * 0.4] for m, v in sales.items()]
+    ds = {
+        'kind': 'shop', 'months': months,
+        'years': {'2025': months[:6], '2026': months[6:]},
+        'sites': [dict(SITES[0])], 'rows': rows, 'latestMonth': '2026-09',
+        'rowCount': len(rows), 'siteCount': 1,
+    }
+    o = opts(adjustMonths={'HA01': 'Jun+Sep2026'}, sortKey='skuLabel', sortDir='asc')
+    r = A.compute_sku_report(ds, o)['rows'][0]
+
+    assert r['adjustMonths'] == ['2026-06', '2026-09']
+    assert r['adjustMonth'] == 'Jun+Sep2026'
+    assert r['preMs'] == ['2026-03', '2026-04', '2026-05']
+    # 執整後由第一次（2026-06）之後起算，不是 2026-09 之後
+    assert r['postMs'] == ['2026-07', '2026-08', '2026-09']
+    # 逐月 YoY：0%、-25%、+100% → 平均 25%；合計 450/400-1 = 12.5%
+    assert round(r['preAvg'], 6) == 0.25
+    assert round(r['preTotal'], 6) == 0.125
+    assert round(r['postAvg'], 6) == 0.2
+    assert round(r['postTotal'], 6) == 0.2
+
+
+def test_sku_excludes_brand_from_yoy():
+    rows = [
+        [0, 0, 10, 80.0, 32.0, 0],    # 2025-01 BCL
+        [2, 0, 10, 100.0, 40.0, 0],   # 2026-01 BCL
+        [2, 0, 10, 500.0, 200.0, 1],  # 2026-01 MAKE UP
+    ]
+    ds = {
+        'kind': 'rich', 'months': MONTHS,
+        'years': {'2025': MONTHS[:2], '2026': MONTHS[2:]},
+        'sites': [dict(SITES[0])], 'rows': rows, 'latestMonth': '2026-02',
+        'rowCount': len(rows), 'siteCount': 1,
+        'dims': {'brand': {'values': ['BNC - BCL', 'BNC - MAKE UP'], 'pos': 5}},
+    }
+    o = opts(adjustMonths={'HA01': '2026-02'}, excludeBrands=['Make up'],
+             sortKey='skuLabel', sortDir='asc')
+    sk = A.compute_sku_report(ds, o)
+    r = sk['rows'][0]
+
+    assert round(r['preTotal'], 6) == 0.25   # 600/80 會被化妝品拉高
+    assert round(r['preAvg'], 6) == 0.25
+
+    bio = A.build_sku_workbook(ds, o, sk)
+    ws = load_workbook(io.BytesIO(bio.getvalue())).active
+    assert ws['A1'].value == '不包括 Make up SKU'
 
 
 def test_sku_adjust_uses_custom_period_groups():
@@ -233,14 +311,18 @@ def test_sku_adjust_uses_custom_period_groups():
     sk = A.compute_sku_report(ds, o)
     by = {r['code']: r for r in sk['rows']}
     # 前組 = 2026-01（100 vs 80）；後組 = 2026-02（150 vs 120）
-    assert round(by['HA01']['preYoy'], 6) == 0.25
-    assert round(by['HA01']['postYoy'], 6) == 0.25
+    assert round(by['HA01']['preTotal'], 6) == 0.25
+    assert round(by['HA01']['postTotal'], 6) == 0.25
 
     bio = A.build_sku_workbook(ds, o, sk)
     ws = load_workbook(io.BytesIO(bio.getvalue())).active
-    headers = [c.value for c in ws[8]]
-    assert '執整前（1月）合計YOY%' in headers
-    assert '執整後（2月）合計YOY%' in headers
+    headers = [c.value for c in ws[2]]
+    first = [c.value for c in ws[3]]
+    # 欄名固定；期間組合只影響取哪幾個月
+    assert '執整前三個月平均YOY%' in headers
+    assert '執整後三個月合計YOY%' in headers
+    assert round(first[headers.index('執整前三個月平均YOY%')], 6) == 0.25
+    assert round(first[headers.index('執整後三個月合計YOY%')], 6) == 0.25
 
 
 def test_period_group_uses_only_comparable_months():

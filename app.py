@@ -1146,20 +1146,110 @@ def compute_periods(ds, opts):
     }
 
 
+_MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+               'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+_MONTH_NAME_IX = {n.lower(): i + 1 for i, n in enumerate(_MONTH_ABBR)}
+
+
+def _parse_month_token(tok):
+    """把 '2026-06' / 'Jun2026' / 'Jun-2026' / '2026 Jun' 解析成 'YYYY-MM'；失敗回傳空字串。"""
+    s = str(tok or '').strip().lower().replace('/', '-').replace('.', '-')
+    if not s:
+        return ''
+    m = re.match(r'^(\d{4})-(\d{1,2})$', s)
+    if m:
+        n = int(m.group(2))
+        return '%s-%02d' % (m.group(1), n) if 1 <= n <= 12 else ''
+    m = re.match(r'^([a-z]{3})[a-z]*[\s\-]*(\d{4})$', s)
+    if m and m.group(1) in _MONTH_NAME_IX:
+        return '%s-%02d' % (m.group(2), _MONTH_NAME_IX[m.group(1)])
+    m = re.match(r'^(\d{4})[\s\-]*([a-z]{3})[a-z]*$', s)
+    if m and m.group(2) in _MONTH_NAME_IX:
+        return '%s-%02d' % (m.group(1), _MONTH_NAME_IX[m.group(2)])
+    return ''
+
+
+def _adjust_month_list(v):
+    """執整月份可為單月、逗號清單或多個月（'Jun+Sep2026'），回傳排序後的 'YYYY-MM' 清單。"""
+    toks = list(v) if isinstance(v, (list, tuple)) else re.split(r'[,;+、/\s]+', str(v or ''))
+    year = ''
+    for tok in toks:
+        m = re.search(r'(\d{4})', str(tok))
+        if m:
+            year = m.group(1)
+            break
+    out = []
+    for tok in toks:
+        tok = str(tok or '').strip()
+        if not tok:
+            continue
+        m = _parse_month_token(tok) or (_parse_month_token(tok + year) if year else '')
+        if m and m not in out:
+            out.append(m)
+    return sorted(out)
+
+
+def _adj_label(months):
+    """['2026-06', '2026-09'] -> 'Jun+Sep2026'；跨年份就逐個寫年份。"""
+    if not months:
+        return ''
+    if len({m[:4] for m in months}) == 1:
+        return '+'.join(_MONTH_ABBR[int(m[5:7]) - 1] for m in months) + months[0][:4]
+    return '+'.join(_MONTH_ABBR[int(m[5:7]) - 1] + m[:4] for m in months)
+
+
 def _valid_adjust_months(opts):
+    """code -> 執整月份清單（支援單月、多個月）。"""
     raw = opts.get('adjustMonths') or {}
     if not isinstance(raw, dict):
         return {}
     out = {}
-    for code, m in raw.items():
-        m = str(m or '').strip()
-        if MONTH_RE.match(m):
-            out[str(code)] = m
+    for code, v in raw.items():
+        ms = _adjust_month_list(v)
+        if ms:
+            out[str(code)] = ms
     return out
 
 
+def _sku_meta(opts):
+    """code -> {'ideal': 理想SKU, 'pre': 執整前SKU, 'now': 現在SKU}（手動輸入）。"""
+    raw = opts.get('skuMeta') or {}
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for code, d in raw.items():
+        if not isinstance(d, dict):
+            continue
+        item = {}
+        for k in ('ideal', 'pre', 'now'):
+            v = d.get(k)
+            if v is None or str(v).strip() == '':
+                item[k] = None
+                continue
+            try:
+                item[k] = float(str(v).replace(',', '').strip())
+            except (TypeError, ValueError):
+                item[k] = None
+        out[str(code)] = item
+    return out
+
+
+def _exclude_brands(opts):
+    """排除品牌清單（保留原字串，供標題顯示）。"""
+    raw = opts.get('excludeBrands') or []
+    if isinstance(raw, str):
+        raw = re.split(r'[,;、]+', raw)
+    return [str(x).strip() for x in raw if str(x).strip()]
+
+
 def compute_sku_report(ds, opts):
-    """SKU 執整成效：每店手動指定執整月份，計前後各 3 個月合計 YoY。"""
+    """SKU 執整成效：每店指定執整月份，計前後各 3 個月 YoY。
+
+    - 執整月份可多個（如 'Jun+Sep2026'），前後期間一律以**第一次執整**為準
+    - 平均 = 逐月 YoY% 的簡單平均；合計 = 期間合計 ÷ 去年同期合計 − 1
+    - SKU 數（理想／執整前／現在）由 opts['skuMeta'] 手動提供，不從銷售檔推算
+    - opts['excludeBrands'] 內的品牌不計入 YoY（不分大小寫、支援部分符合）
+    """
     prep = _prepare(ds, dict(opts, groupBys=['shop']))
     groups = prep['groups']
     pass_set = prep['pass_set']
@@ -1167,6 +1257,9 @@ def compute_sku_report(ds, opts):
     m_ix = {m: i for i, m in enumerate(months_list)}
     s_ix = {s['code']: i for i, s in enumerate(ds['sites'])}
     adjust = _valid_adjust_months(opts)
+    meta_map = _sku_meta(opts)
+    excl_raw = _exclude_brands(opts)
+    excl = [e.lower() for e in excl_raw]
     periods = _period_defs(opts) if opts.get('skuUsePeriods') else []
     use_periods = len(periods) >= 2
 
@@ -1174,27 +1267,42 @@ def compute_sku_report(ds, opts):
     targets = set()
     for g in groups.values():
         code = g.get('code') or ''
-        adj = adjust.get(code, '')
-        if use_periods and adj:
-            y = adj[:4]
-            pre_all = ['%s-%02d' % (y, n) for n in periods[0]['months']]
-            post_all = ['%s-%02d' % (y, n) for n in periods[1]['months']]
-        else:
-            pre_all = [_add_months(adj, d) for d in (-3, -2, -1)] if adj else []
-            post_all = [_add_months(adj, d) for d in (1, 2, 3)] if adj else []
+        ms = adjust.get(code, [])
+        first = ms[0] if ms else ''
+        pre_all, post_all = [], []
+        if first:
+            if use_periods:
+                y = first[:4]
+                pre_all = ['%s-%02d' % (y, n) for n in periods[0]['months']]
+                post_all = ['%s-%02d' % (y, n) for n in periods[1]['months']]
+            else:
+                pre_all = [_add_months(first, d) for d in (-3, -2, -1)]
+                post_all = [_add_months(first, d) for d in (1, 2, 3)]
         pre = _comparable_months(pre_all, m_ix)
         post = _comparable_months(post_all, m_ix)
-        ly_pre = [_add_months(m, -12) for m in pre]
-        ly_post = [_add_months(m, -12) for m in post]
         targets.update(pre)
         targets.update(post)
-        targets.update(ly_pre)
-        targets.update(ly_post)
+        targets.update(_add_months(m, -12) for m in pre)
+        targets.update(_add_months(m, -12) for m in post)
         info.append({
-            'g': g, 'si': s_ix.get(code), 'adj': adj, 'pre': pre, 'post': post,
-            'ly_pre': ly_pre, 'ly_post': ly_post,
-            'prev': _add_months(adj, -1) if adj else '',
+            'g': g, 'si': s_ix.get(code), 'months': ms, 'first': first,
+            'pre': pre, 'post': post, 'pre_all': pre_all, 'post_all': post_all,
         })
+
+    # 品牌排除：只有資料檔有 brand 維度時才生效
+    dims = ds.get('dims') or {}
+    brand = dims.get('brand') or {}
+    brand_pos = brand.get('pos')
+    brand_vals = brand.get('values') or []
+
+    def is_excluded(row):
+        if not excl or brand_pos is None:
+            return False
+        try:
+            v = str(brand_vals[row[brand_pos]] or '').lower()
+        except (IndexError, TypeError):
+            return False
+        return any(e in v for e in excl)
 
     sums = {}
     for row in ds['rows']:
@@ -1203,6 +1311,8 @@ def compute_sku_report(ds, opts):
             continue
         m = months_list[row[0]]
         if m not in targets:
+            continue
+        if is_excluded(row):
             continue
         key = (si, m)
         a = sums.get(key)
@@ -1213,83 +1323,91 @@ def compute_sku_report(ds, opts):
             a[1] += row[3]
             a[2] += row[4]
 
-    sku_counts = ds.get('skuCounts') or {}
-
-    def total(si, months):
-        a = [0.0, 0.0, 0.0]
+    def window(si, months):
+        """回傳 (本期合計, 去年同期合計, 合計 YoY, 逐月平均 YoY)。"""
+        cur = [0.0, 0.0, 0.0]
+        ly = [0.0, 0.0, 0.0]
+        yoys = []
         if si is None:
-            return a
+            return cur, ly, None, None
         for m in months:
-            v = sums.get((si, m))
-            if v:
-                a[0] += v[0]
-                a[1] += v[1]
-                a[2] += v[2]
-        return a
+            c = sums.get((si, m))
+            l = sums.get((si, _add_months(m, -12)))
+            if c:
+                for j in range(3):
+                    cur[j] += c[j]
+            if l:
+                for j in range(3):
+                    ly[j] += l[j]
+            if l and l[1] > 0:
+                yoys.append(((c[1] if c else 0.0) - l[1]) / l[1])
+        total = ((cur[1] - ly[1]) / ly[1]) if ly[1] > 0 else None
+        avg = (sum(yoys) / len(yoys)) if yoys else None
+        return cur, ly, total, avg
 
-    yoy = lambda c, l: ((c - l) / l) if l and l > 0 else None
     out = []
     for it in info:
         g = it['g']
         si = it['si']
-        pre_cur = total(si, it['pre'])
-        pre_ly = total(si, it['ly_pre'])
-        post_cur = total(si, it['post'])
-        post_ly = total(si, it['ly_post'])
-
-        sku_count = None
-        sku_month = ''
-        arr = sku_counts.get(g.get('code'))
-        if arr and it['adj']:
-            for m in [it['prev']] + list(reversed(it['pre'])):
-                mi = m_ix.get(m)
-                if mi is not None and arr[mi] is not None:
-                    sku_count = arr[mi]
-                    sku_month = m
-                    break
-
+        code = g.get('code') or ''
+        pre_cur, pre_ly, pre_total, pre_avg = window(si, it['pre'])
+        post_cur, post_ly, post_total, post_avg = window(si, it['post'])
+        meta = meta_map.get(code) or {}
         out.append({
-            'label': g['label'], 'code': g.get('code', ''), 'name': g.get('name', ''),
+            'label': g['label'], 'code': code, 'name': g.get('name', ''),
             'regional': g.get('regional', ''), 'om': g.get('om', ''),
             'class1': g.get('class1', ''), 'class2': g.get('class2', ''),
             'size': g.get('size', ''), 'type': g.get('type', ''),
             'focus': bool(g.get('focus')),
-            'adjustMonth': it['adj'], 'skuCount': sku_count, 'skuMonth': sku_month,
+            'adjustMonth': _adj_label(it['months']), 'adjustMonths': it['months'],
+            'idealSku': meta.get('ideal'), 'preSku': meta.get('pre'), 'nowSku': meta.get('now'),
             'preCur': pre_cur, 'preLy': pre_ly,
             'postCur': post_cur, 'postLy': post_ly,
-            'preYoy': yoy(pre_cur[1], pre_ly[1]),
-            'postYoy': yoy(post_cur[1], post_ly[1]),
+            'preAvg': pre_avg, 'preTotal': pre_total,
+            'postAvg': post_avg, 'postTotal': post_total,
+            # 向後兼容舊欄位名
+            'preYoy': pre_total, 'postYoy': post_total,
+            'preMs': it['pre'], 'postMs': it['post'],
+            'preAll': it['pre_all'], 'postAll': it['post_all'],
         })
 
     sort_key = str(opts.get('sortKey') or 'skuLabel')
-    if sort_key not in ('skuLabel', 'skuAdj', 'skuCount', 'skuPre', 'skuPost'):
+    aliases = {'skuPre': 'skuPreTotal', 'skuPost': 'skuPostTotal'}
+    sort_key = aliases.get(sort_key, sort_key)
+    allowed = ('skuLabel', 'skuAdj', 'skuIdeal', 'skuPreSku', 'skuNowSku',
+               'skuPreAvg', 'skuPreTotal', 'skuPostAvg', 'skuPostTotal')
+    if sort_key not in allowed:
         sort_key = 'skuLabel'
     sort_desc = str(opts.get('sortDir') or 'asc') == 'desc'
 
     def value_of(r):
-        if sort_key == 'skuAdj':
-            return r['adjustMonth'] or None
-        if sort_key == 'skuCount':
-            return r['skuCount']
-        if sort_key == 'skuPre':
-            return r['preYoy']
-        if sort_key == 'skuPost':
-            return r['postYoy']
-        return None
+        return {
+            'skuAdj': r['adjustMonths'][0] if r['adjustMonths'] else None,
+            'skuIdeal': r['idealSku'],
+            'skuPreSku': r['preSku'],
+            'skuNowSku': r['nowSku'],
+            'skuPreAvg': r['preAvg'],
+            'skuPreTotal': r['preTotal'],
+            'skuPostAvg': r['postAvg'],
+            'skuPostTotal': r['postTotal'],
+        }.get(sort_key)
 
     if sort_key == 'skuLabel':
         out.sort(key=lambda r: r['label'], reverse=sort_desc)
     elif sort_key == 'skuAdj':
-        filled = [r for r in out if r['adjustMonth']]
-        empty = [r for r in out if not r['adjustMonth']]
-        filled.sort(key=lambda r: r['adjustMonth'], reverse=sort_desc)
+        filled = [r for r in out if r['adjustMonths']]
+        empty = [r for r in out if not r['adjustMonths']]
+        filled.sort(key=lambda r: r['adjustMonths'][0], reverse=sort_desc)
         out = filled + empty
     else:
         out = _sorted_groups(out, value_of, sort_desc, False)
 
+    has_sku = any(r['idealSku'] is not None or r['preSku'] is not None or r['nowSku'] is not None
+                  for r in out)
     return {
-        'rows': out, 'siteCount': prep['pass_count'], 'hasSku': bool(sku_counts),
+        'rows': out, 'siteCount': prep['pass_count'], 'hasSku': has_sku,
         'usePeriods': use_periods, 'periods': periods,
+        'excludeBrands': excl_raw,
     }
 
 
@@ -1943,90 +2061,96 @@ def build_period_workbook(ds, opts, report):
 
 
 def build_sku_workbook(ds, opts, report):
-    """SKU 執整成效匯出：每店手動執整月份、前後各 3 個月合計 YoY。"""
+    """SKU 執整追蹤表匯出：欄序與畫面／簡報一致，含理想、執整前、現在 SKU 及四個 YoY。"""
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = 'SKU 執整'
 
-    thin = Side(style='thin', color='D9E1EC')
+    thin = Side(style='thin', color='BFBFBF')
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
-    head_font = Font(bold=True, color='FFFFFF', size=11)
-    head_fill = PatternFill('solid', fgColor='0F172A')
-    na_font = Font(color='94A3B8')
     center = Alignment(horizontal='center', vertical='center', wrap_text=True)
     left = Alignment(horizontal='left', vertical='center')
     right = Alignment(horizontal='right', vertical='center')
 
     FMT_QTY = '#,##0'
-    FMT_YOY = '+0.0%;-0.0%;0.0%'
+    FMT_YOY = '0.0%;-0.0%;0.0%'
 
-    periods = report.get('periods') or []
-    use_periods = bool(report.get('usePeriods')) and len(periods) >= 2
-    pre_head = ('執整前（%s）合計YOY%%' % periods[0]['name']) if use_periods else '執整前合計YOY%'
-    post_head = ('執整後（%s）合計YOY%%' % periods[1]['name']) if use_periods else '執整後合計YOY%'
+    excl = report.get('excludeBrands') or []
+    title = ('不包括 %s SKU' % '、'.join(excl)) if excl else '（全部 SKU）'
 
-    _write_title_block(ws, ds, opts, [], [], extra_line='檢視：SKU 執整成效')
-    ws['A3'] = '比較方式：每店按執整月份，前後各最多 3 個月合計 YoY（缺月份自動剔除）' if not use_periods else \
-        '比較方式：每店按執整月份，使用期間組合「%s」vs「%s」（缺月份自動剔除）' % (periods[0]['name'], periods[1]['name'])
-    ws['A3'].font = Font(size=11, bold=True, color='0F172A')
-    ws['A7'] = 'YoY = 期間內有資料月份合計 ÷ 去年同期同月合計 − 1；未有資料月份會自動剔除（分子分母同時剔除）'
-    if use_periods:
-        ws['A7'] = ws['A7'].value + '（期間組合以執整月份所屬年份套用）'
-    ws['A7'].font = Font(size=10, color='475569')
-
-    header_row = 8
-    lead = [
-        ('店舖', 'label', 26), ('Site', 'text', 9), ('店名', 'text', 18),
-        ('Regional', 'text', 9), ('OM', 'text', 9), ('Class 1', 'text', 8),
-        ('Class 2', 'text', 8), ('Size', 'text', 7), ('Type', 'text', 6),
-        ('執整月份', 'text', 11), (pre_head, 'yoy', 15),
-        (post_head, 'yoy', 15),
+    head = [
+        ('Site', 10, 'text'), ('Shop Name', 20, 'text'), ('執整月份', 14, 'text'),
+        ('理想SKU數量 (x2.2)', 18, 'qty'), ('執整前SKU', 12, 'qty'), ('現在SKU', 12, 'qty'),
+        ('執整前三個月平均YOY%', 20, 'yoy'), ('執整前三個月合計YOY%', 20, 'yoy'),
+        ('執整後三個月平均YOY%', 20, 'yoy'), ('執整後三個月合計YOY%', 20, 'yoy'),
     ]
+    ncol = len(head)
 
-    for ci, (name, _kind, w) in enumerate(lead, start=1):
-        c = ws.cell(row=header_row, column=ci, value=name)
+    # 大標題（跨欄置中）
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncol)
+    c = ws.cell(row=1, column=1, value=title)
+    c.font = Font(bold=True, size=12)
+    c.alignment = center
+    ws.row_dimensions[1].height = 24
+
+    # 表頭
+    for ci, (name, width, _kind) in enumerate(head, start=1):
+        c = ws.cell(row=2, column=ci, value=name)
+        c.font = Font(bold=True, size=11)
+        c.fill = PatternFill('solid', fgColor='F2F2F2')
         c.border = border
-        c.fill = head_fill
-        c.font = head_font
         c.alignment = center
-        ws.column_dimensions[get_column_letter(ci)].width = w
+        ws.column_dimensions[get_column_letter(ci)].width = width
+    ws.row_dimensions[2].height = 34
 
     def write_cell(rr, ci, kind, v):
         c = ws.cell(row=rr, column=ci)
         c.border = border
-        if kind in ('label', 'text'):
+        if kind == 'text':
             c.value = v if v is not None else ''
-            c.font = Font(bold=False)
-            c.alignment = left if kind == 'label' else center
+            c.font = Font(size=11)
+            c.alignment = left if ci in (1, 2) else center
             return
         c.alignment = right
         if v is None:
-            c.value = '—'
-            c.font = na_font
-            c.alignment = center
+            c.value = ''
+            c.font = Font(size=11)
             return
         c.value = float(v)
-        c.number_format = FMT_QTY if kind == 'qty' else FMT_YOY
-        if kind == 'yoy' and abs(v) > 1e-9:
-            c.font = Font(color='047857' if v > 0 else 'B91C1C')
-        else:
-            c.font = Font()
+        c.font = Font(size=11)
+        if kind == 'qty':
+            c.number_format = FMT_QTY
+            return
+        c.number_format = FMT_YOY
+        if v > 1e-9:
+            c.fill = PatternFill('solid', fgColor='C6EFCE')
+            c.font = Font(size=11, color='006100')
+        elif v < -1e-9:
+            c.fill = PatternFill('solid', fgColor='FFC7CE')
+            c.font = Font(size=11, color='9C0006')
 
-    r = header_row + 1
+    blue = PatternFill('solid', fgColor='DDEBF7')
+    yellow = PatternFill('solid', fgColor='FFF200')
+
+    r = 3
     for row in report.get('rows', []):
         vals = [
-            (row['label'], 'label'), (row['code'], 'text'), (row['name'], 'text'),
-            (row['regional'], 'text'), (row['om'], 'text'), (row['class1'], 'text'),
-            (row['class2'], 'text'), (row['size'], 'text'), (row['type'], 'text'),
-            (row['adjustMonth'], 'text'), (row['preYoy'], 'yoy'), (row['postYoy'], 'yoy'),
+            (row['code'], 'text'), (row['name'], 'text'), (row['adjustMonth'], 'text'),
+            (row['idealSku'], 'qty'), (row['preSku'], 'qty'), (row['nowSku'], 'qty'),
+            (row['preAvg'], 'yoy'), (row['preTotal'], 'yoy'),
+            (row['postAvg'], 'yoy'), (row['postTotal'], 'yoy'),
         ]
         for ci, (v, kind) in enumerate(vals, start=1):
             write_cell(r, ci, kind, v)
+        # 底色的位置與簡報一致：Site／執整月份淺藍、理想SKU黃
+        for ci in (1, 3):
+            ws.cell(row=r, column=ci).fill = blue
+        ws.cell(row=r, column=4).fill = yellow
         r += 1
 
-    last_row = max(r - 1, header_row)
-    ws.auto_filter.ref = 'A%d:%s%d' % (header_row, get_column_letter(len(lead)), last_row)
-    ws.freeze_panes = 'B%d' % (header_row + 1)
+    last_row = max(r - 1, 2)
+    ws.auto_filter.ref = 'A2:%s%d' % (get_column_letter(ncol), last_row)
+    ws.freeze_panes = 'A3'
 
     bio = io.BytesIO()
     wb.save(bio)
